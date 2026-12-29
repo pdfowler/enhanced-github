@@ -1,7 +1,7 @@
 [
 	{
 		"id": "codeowners-reviewers",
-		"description": "Shows minimum approval combinations and the matched CODEOWNERS patterns for changed files. !CODEOWNERS approval details in three disclosure states",
+		"description": "Shows minimum approval combinations and the matched CODEOWNERS patterns for changed files. !A single team covers all CODEOWNERS rules",
 		"css": true,
 		"screenshot": "media/codeowners-reviewers.png"
 	}
