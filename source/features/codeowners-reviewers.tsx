@@ -4,9 +4,10 @@ import cx from 'clsx';
 import React from 'dom-chef';
 import * as pageDetect from 'github-url-detection';
 import CheckIcon from 'octicons-plain-react/Check';
-import {$, $$, $optional, elementExists} from 'select-dom';
+import {$, $$, $$optional, $optional, closestElementOptional, elementExists} from 'select-dom';
 
 import features from '../feature-manager.js';
+import LoadingIcon from '../github-helpers/icon-loading.js';
 import {buildRepoUrl, getConversationNumber} from '../github-helpers/index.js';
 import fetchDom from '../helpers/fetch-dom.js';
 import observe from '../helpers/selector-observer.js';
@@ -25,7 +26,7 @@ const reviewersSectionSelector = [
 	'.discussion-sidebar-item:has([aria-label="Select reviewers"])',
 	'[data-overview-sidebar-item="true"][aria-label="Reviewers"]',
 ].join(', ');
-const pendingSidebars = new WeakSet<Element>();
+const pendingReviewers = new WeakSet<Element>();
 
 async function getOwnersForHeader(header: HTMLElement): Promise<CodeownersGroup | undefined> {
 	const {path} = header.dataset;
@@ -218,13 +219,15 @@ function ownerLabel(owner: string): string {
 
 function getReviewerAvatars(reviewersSection: Element): Map<string, string> {
 	const avatars = new Map<string, string>();
-	for (const link of $$('a[href*="/teams/"]', reviewersSection)) {
+	for (const link of $$optional('a[href]', reviewersSection)) {
 		const image = $optional('img', link);
-		const match = /\/orgs\/(?<organization>[^/]+)\/teams\/(?<team>[^/]+)/.exec(
-			new URL(link.href, location.origin).pathname,
-		);
-		if (image && match) {
-			avatars.set(`@${match.groups!.organization}/${match.groups!.team}`, image.src);
+		const path = new URL(link.href, location.origin).pathname;
+		const team = /^\/orgs\/(?<organization>[^/]+)\/teams\/(?<team>[^/]+)\/?$/.exec(path);
+		const user = /^\/(?<user>[\w-]+)\/?$/.exec(path);
+		if (image && team) {
+			avatars.set(`@${team.groups!.organization}/${team.groups!.team}`.toLowerCase(), image.src);
+		} else if (image && user) {
+			avatars.set(`@${user.groups!.user}`.toLowerCase(), image.src);
 		}
 	}
 
@@ -245,7 +248,9 @@ function renderApprovalRoutes(routes: ApprovalRoute[], avatars: Map<string, stri
 					>
 						{ownerIndex > 0 && <span className="rgh-codeowners-route__and">AND</span>}
 						<span className="rgh-codeowners-owner rgh-codeowners-owner--route" title={owner}>
-							{avatars.has(owner) && <img src={avatars.get(owner)} alt="" width="20" height="20" />}
+							{avatars.has(owner.toLowerCase()) && (
+								<img src={avatars.get(owner.toLowerCase())} alt="" width="20" height="20" />
+							)}
 							{ownerLabel(owner)}
 						</span>
 					</span>
@@ -289,7 +294,17 @@ function renderGroups(groups: CodeownersGroup[], reviewersSection: Element): HTM
 			data-overview-sidebar-item="true"
 			className="discussion-sidebar-item rgh-codeowners-reviewers"
 		>
-			<h4 className="discussion-sidebar-heading rgh-codeowners-reviewers__heading">Required Approvals</h4>
+			<h4 className="discussion-sidebar-heading rgh-codeowners-reviewers__heading">
+				Required Approvals
+				<span
+					className="rgh-codeowners-reviewers__approved"
+					hidden
+					title="An approval route is shown in Reviewers; GitHub's merge box determines whether all requirements are met."
+					aria-label="An approval route is shown in Reviewers"
+				>
+					<CheckIcon />
+				</span>
+			</h4>
 			<div className="rgh-codeowners-reviewers__content">
 				<div className="rgh-codeowners-routes">{renderApprovalRoutes(routes, avatars)}</div>
 				<div className="rgh-codeowners-reviewers__rules">
@@ -338,37 +353,97 @@ function renderGroups(groups: CodeownersGroup[], reviewersSection: Element): HTM
 
 function updateRouteApprovals(reviewersSection: Element, panel: Element, routes: ApprovalRoute[]): void {
 	const approvedOwners = new Set<string>();
-	for (const memberList of $$('ul[aria-label^="Members of "]', reviewersSection)) {
+	for (const memberList of $$optional('ul[aria-label^="Members of "]', reviewersSection)) {
 		if (elementExists('.octicon-check', memberList)) {
 			approvedOwners.add('@' + memberList.getAttribute('aria-label')!.replace(/^Members of /, '').toLowerCase());
 		}
 	}
 
+	for (const link of $$optional('a[href]', reviewersSection)) {
+		const user = /^\/(?<user>[\w-]+)\/?$/.exec(new URL(link.href, location.origin).pathname);
+		const row = closestElementOptional('li', link);
+		if (user && row && elementExists('.octicon-check', row)) {
+			approvedOwners.add(`@${user.groups!.user}`.toLowerCase());
+		}
+	}
+
+	let hasApprovedRoute = false;
 	for (const [index, row] of $$('.rgh-codeowners-route', panel).entries()) {
 		const indicator = $('.rgh-codeowners-route__approved', row);
 		indicator.hidden = routes[index].some(owner => !approvedOwners.has(owner.toLowerCase()));
+		hasApprovedRoute ||= !indicator.hidden;
 	}
+
+	$('.rgh-codeowners-reviewers__approved', panel).hidden = !hasApprovedRoute;
 }
 
-async function addCodeownersDisclosure(sidebar: Element, signal: AbortSignal): Promise<void> {
-	if (elementExists('.rgh-codeowners-reviewers', sidebar) || pendingSidebars.has(sidebar)) {
+async function addCodeownersDisclosure(reviewersSection: Element, signal: AbortSignal): Promise<void> {
+	// The reviewers section can be the last sidebar item.
+	const nextIsPanel = reviewersSection.nextElementSibling?.matches('.rgh-codeowners-reviewers');
+	if (nextIsPanel === true || pendingReviewers.has(reviewersSection)) {
 		return;
 	}
 
-	const reviewersSection = $optional(reviewersSectionSelector, sidebar);
-	if (!reviewersSection) {
-		return;
-	}
-
-	pendingSidebars.add(sidebar);
+	pendingReviewers.add(reviewersSection);
 	const pagePath = location.pathname;
-	const groups = await getCodeownersGroups();
-	if (groups.length === 0 || location.pathname !== pagePath || !reviewersSection.isConnected) {
+	const placeholder = (
+		<section
+			aria-label="Required Approvals"
+			data-overview-sidebar-item="true"
+			className="discussion-sidebar-item rgh-codeowners-reviewers"
+		>
+			<h4 className="discussion-sidebar-heading rgh-codeowners-reviewers__heading">Required Approvals</h4>
+			<div className="rgh-codeowners-reviewers__loading" role="status">
+				<LoadingIcon /> Calculating...
+			</div>
+		</section>
+	);
+	reviewersSection.after(placeholder);
+	signal.addEventListener('abort', () => {
+		pendingReviewers.delete(reviewersSection);
+		placeholder.remove();
+	}, {once: true});
+	let groups: CodeownersGroup[];
+	try {
+		groups = await getCodeownersGroups();
+	} catch (error) {
+		console.error('Enhanced GitHub: Unable to calculate CODEOWNERS approvals', error);
+		if (!signal.aborted && placeholder.isConnected) {
+			$('.rgh-codeowners-reviewers__loading', placeholder).replaceWith(
+				<div className="rgh-codeowners-reviewers__error" role="alert">
+					Could not calculate approvals.{' '}
+					<button
+						type="button"
+						className="Link--inTextBlock"
+						onClick={() => {
+							placeholder.remove();
+							pendingReviewers.delete(reviewersSection);
+							void addCodeownersDisclosure(reviewersSection, signal);
+						}}
+					>
+						Retry
+					</button>
+				</div>,
+			);
+		}
+
+		return;
+	}
+
+	if (signal.aborted || location.pathname !== pagePath || !reviewersSection.isConnected) {
+		placeholder.remove();
+		return;
+	}
+
+	if (groups.length === 0) {
+		$('.rgh-codeowners-reviewers__loading', placeholder).replaceWith(
+			<div className="rgh-codeowners-reviewers__loading">No matching CODEOWNERS rules.</div>,
+		);
 		return;
 	}
 
 	const panel = renderGroups(groups, reviewersSection);
-	reviewersSection.after(panel);
+	placeholder.replaceWith(panel);
 	const routes = getMinimumApprovalRoutes(groups);
 	const update = (): void => {
 		updateRouteApprovals(reviewersSection, panel, routes);
@@ -381,12 +456,15 @@ async function addCodeownersDisclosure(sidebar: Element, signal: AbortSignal): P
 	observer.observe(reviewersSection, {childList: true, subtree: true, attributes: true});
 	signal.addEventListener('abort', () => {
 		observer.disconnect();
+		panel.remove();
 	}, {once: true});
 }
 
 function init(signal: AbortSignal): void {
-	observe(sidebarSelector, sidebar => {
-		void addCodeownersDisclosure(sidebar, signal);
+	observe(reviewersSectionSelector, reviewersSection => {
+		if (closestElementOptional(sidebarSelector.join(', '), reviewersSection)) {
+			void addCodeownersDisclosure(reviewersSection, signal);
+		}
 	}, {signal});
 }
 

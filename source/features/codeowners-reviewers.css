@@ -10,6 +10,21 @@
 	margin: 0 0 8px;
 }
 
+.rgh-codeowners-reviewers__approved {
+	color: var(--fgColor-success, fuchsia);
+	float: right;
+}
+
+.rgh-codeowners-reviewers__loading,
+.rgh-codeowners-reviewers__error {
+	color: var(--fgColor-muted, fuchsia);
+	font-size: 12px;
+}
+
+.rgh-codeowners-reviewers__loading img {
+	vertical-align: middle;
+}
+
 .rgh-codeowners-routes {
 	display: grid;
 	font-size: 12px;
