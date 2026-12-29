@@ -3,6 +3,7 @@ import './codeowners-reviewers.css';
 import cx from 'clsx';
 import React from 'dom-chef';
 import * as pageDetect from 'github-url-detection';
+import CheckIcon from 'octicons-plain-react/Check';
 import {$, $$, $optional, elementExists} from 'select-dom';
 
 import features from '../feature-manager.js';
@@ -218,7 +219,7 @@ function ownerLabel(owner: string): string {
 function getReviewerAvatars(reviewersSection: Element): Map<string, string> {
 	const avatars = new Map<string, string>();
 	for (const link of $$('a[href*="/teams/"]', reviewersSection)) {
-		const image = $('img', link);
+		const image = $optional('img', link);
 		const match = /\/orgs\/(?<organization>[^/]+)\/teams\/(?<team>[^/]+)/.exec(
 			new URL(link.href, location.origin).pathname,
 		);
@@ -249,6 +250,14 @@ function renderApprovalRoutes(routes: ApprovalRoute[], avatars: Map<string, stri
 						</span>
 					</span>
 				))}
+				<span
+					className="rgh-codeowners-route__approved"
+					hidden
+					title="GitHub shows an approval for each owner in this route; merge rules may require a newer approval."
+					aria-label="Approvals shown in Reviewers"
+				>
+					<CheckIcon />
+				</span>
 			</div>
 		</React.Fragment>
 	));
@@ -327,7 +336,21 @@ function renderGroups(groups: CodeownersGroup[], reviewersSection: Element): HTM
 	);
 }
 
-async function addCodeownersDisclosure(sidebar: Element): Promise<void> {
+function updateRouteApprovals(reviewersSection: Element, panel: Element, routes: ApprovalRoute[]): void {
+	const approvedOwners = new Set<string>();
+	for (const memberList of $$('ul[aria-label^="Members of "]', reviewersSection)) {
+		if (elementExists('.octicon-check', memberList)) {
+			approvedOwners.add('@' + memberList.getAttribute('aria-label')!.replace(/^Members of /, '').toLowerCase());
+		}
+	}
+
+	for (const [index, row] of $$('.rgh-codeowners-route', panel).entries()) {
+		const indicator = $('.rgh-codeowners-route__approved', row);
+		indicator.hidden = routes[index].some(owner => !approvedOwners.has(owner.toLowerCase()));
+	}
+}
+
+async function addCodeownersDisclosure(sidebar: Element, signal: AbortSignal): Promise<void> {
 	if (elementExists('.rgh-codeowners-reviewers', sidebar) || pendingSidebars.has(sidebar)) {
 		return;
 	}
@@ -344,12 +367,26 @@ async function addCodeownersDisclosure(sidebar: Element): Promise<void> {
 		return;
 	}
 
-	reviewersSection.after(renderGroups(groups, reviewersSection));
+	const panel = renderGroups(groups, reviewersSection);
+	reviewersSection.after(panel);
+	const routes = getMinimumApprovalRoutes(groups);
+	const update = (): void => {
+		updateRouteApprovals(reviewersSection, panel, routes);
+	};
+
+	update();
+	// GitHub updates existing reviewer rows in place, so a selector observer cannot detect status changes.
+	// eslint-disable-next-line byo/no-mutation-observer
+	const observer = new MutationObserver(update);
+	observer.observe(reviewersSection, {childList: true, subtree: true, attributes: true});
+	signal.addEventListener('abort', () => {
+		observer.disconnect();
+	}, {once: true});
 }
 
 function init(signal: AbortSignal): void {
 	observe(sidebarSelector, sidebar => {
-		void addCodeownersDisclosure(sidebar);
+		void addCodeownersDisclosure(sidebar, signal);
 	}, {signal});
 }
 

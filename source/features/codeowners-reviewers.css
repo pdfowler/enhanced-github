@@ -38,6 +38,12 @@
 	flex-basis: 100%;
 }
 
+.rgh-codeowners-route__approved {
+	color: var(--fgColor-success, fuchsia);
+	margin-left: auto;
+	padding-left: 8px;
+}
+
 .rgh-codeowners-owner {
 	background: var(--bgColor-accent-muted, fuchsia);
 	border: 1px solid var(--borderColor-accent-muted, fuchsia);
